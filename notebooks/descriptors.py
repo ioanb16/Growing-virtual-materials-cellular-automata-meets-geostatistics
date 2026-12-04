@@ -53,12 +53,12 @@ def two_point_corr(field, rmax=None):
     n = f.size
     F = np.fft.fft2(f)
     ac = np.fft.fftshift(np.fft.ifft2(F * np.conj(F)).real / n)   # S2 at every lag
-    size = f.shape[0]
-    c = size // 2
-    yy, xx = np.mgrid[0:size, 0:size]
-    rr = np.hypot(yy - c, xx - c).astype(int)
+    ny, nx = f.shape
+    cy, cx = ny // 2, nx // 2
+    yy, xx = np.mgrid[0:ny, 0:nx]
+    rr = np.hypot(yy - cy, xx - cx).astype(int)
     if rmax is None:
-        rmax = size // 2
+        rmax = min(ny, nx) // 2
     S2 = np.array([ac[rr == r].mean() for r in range(rmax + 1)])
     return np.arange(rmax + 1), S2
 

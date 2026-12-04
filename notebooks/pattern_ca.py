@@ -283,28 +283,58 @@ def remove_small_blobs(field, min_size=4, connectivity=1):
     blob below `min_size` regardless of where it sits, so it clears edge-hugging
     specks WITHOUT eroding the edge itself.
 
-      min_size     : blobs with fewer than this many cells are removed (flipped
-                     to the other phase). min_size=4 clears 1-3 px specks.
+      min_size     : blobs with fewer than this many TRUE cells are removed
+                     (flipped to the other phase). min_size=4 clears 1-3 px specks.
       connectivity : 1 -> 4-neighbour (orthogonal), 2 -> 8-neighbour (incl. diag).
 
-    Periodicity is handled by tiling 2x2, labelling, then reading back the centre
-    tile, so blobs that wrap across an edge count as one. Returns an int 0/1 array.
+    Periodicity is handled by tiling 2x2 and labelling. A blob's TRUE size is the
+    number of DISTINCT original (mod ny, mod nx) cells it covers -- NOT the raw
+    pixel count in the tiling, which double-counts non-wrapping blobs (they appear
+    once per tile copy) and would make the effective threshold ~half of `min_size`.
+    We de-duplicate by original coordinate so `min_size` means exactly what it says.
+
+    A seam-crossing blob may be fully connected in only some of the four tile
+    copies, so simply cropping the top-left tile can land on a FRAGMENT and
+    under-count. We instead resolve every original cell to the LARGEST component
+    covering it anywhere in the tiling, which recovers the true periodic blob size
+    regardless of which copy closed the wrap. Returns an int 0/1 array.
+
+    NOTE: the two phases are processed in order (1 then 0), flipping small blobs to
+    the opposite phase, so the result is NOT strictly order-independent -- flipping
+    a small phase-1 blob adds to phase 0 before phase 0 is scanned. For the 1-3 px
+    specks this is meant to clear the effect is negligible; it matters only if
+    `min_size` is pushed large enough to remove genuine features.
     """
     f = (np.asarray(field) > 0).astype(int)
     ny, nx = f.shape
     struct = ndi.generate_binary_structure(2, connectivity)
 
+    # original-coordinate index of every cell in the 2x2 tiling, so we can (a) count
+    # each blob's DISTINCT original cells and (b) fold all four copies back onto the
+    # ny x nx grid.
+    orig_id = ((np.arange(2 * ny)[:, None] % ny) * nx +
+               (np.arange(2 * nx)[None, :] % nx)).ravel()
+
     for phase in (1, 0):
         mask = (f == phase)
-        # tile 2x2 so wrap-around blobs are connected, label, crop centre tile
         tiled = np.tile(mask, (2, 2))
         lab, n = ndi.label(tiled, structure=struct)
         if n == 0:
             continue
-        sizes = np.bincount(lab.ravel())
-        lab_centre = lab[:ny, :nx]
-        # size of each cell's blob (measured on the full tiling)
-        cell_size = sizes[lab_centre]
-        small = (lab_centre > 0) & (cell_size < min_size)
+        flat_lab = lab.ravel()
+        fg = flat_lab > 0
+
+        # true size per label = number of distinct original cells it covers
+        pairs = np.unique(np.stack([flat_lab[fg], orig_id[fg]], axis=1), axis=0)
+        true_size = np.bincount(pairs[:, 0], minlength=n + 1)
+
+        # for each ORIGINAL cell, take the largest component size seen across all
+        # four tile copies (handles seam fragments), then reshape to ny x nx.
+        cell_true = true_size[flat_lab]                      # size of each tiled cell
+        best = np.zeros(ny * nx, dtype=cell_true.dtype)
+        np.maximum.at(best, orig_id[fg], cell_true[fg])
+        cell_size = best.reshape(ny, nx)
+
+        small = mask & (cell_size < min_size)
         f = np.where(small, 1 - phase, f)
     return f
